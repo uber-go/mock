@@ -134,7 +134,7 @@ func (c *Call) DoAndReturn(f any) *Call {
 				vArgs[i] = reflect.ValueOf(args[i])
 			} else {
 				// Use the zero value for the arg.
-				vArgs[i] = reflect.Zero(ft.In(i))
+				vArgs[i] = reflect.Zero(argTypeAt(ft, i))
 			}
 		}
 		vRets := v.Call(vArgs)
@@ -175,7 +175,7 @@ func (c *Call) Do(f any) *Call {
 				vArgs[i] = reflect.ValueOf(args[i])
 			} else {
 				// Use the zero value for the arg.
-				vArgs[i] = reflect.Zero(ft.In(i))
+				vArgs[i] = reflect.Zero(argTypeAt(ft, i))
 			}
 		}
 		v.Call(vArgs)
@@ -491,6 +491,16 @@ func setMap(arg any, v reflect.Value) {
 	for _, e := range v.MapKeys() {
 		va.SetMapIndex(e, v.MapIndex(e))
 	}
+}
+
+// argTypeAt returns the type of the i-th argument of the function type ft.
+// For variadic function types, every position from the variadic parameter
+// onwards maps to its element type.
+func argTypeAt(ft reflect.Type, i int) reflect.Type {
+	if ft.IsVariadic() && i >= ft.NumIn()-1 {
+		return ft.In(ft.NumIn() - 1).Elem()
+	}
+	return ft.In(i)
 }
 
 func (c *Call) addAction(action func([]any) []any) {
