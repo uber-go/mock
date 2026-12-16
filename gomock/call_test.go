@@ -621,6 +621,52 @@ func TestCall_DoAndReturn(t *testing.T) {
 	}
 }
 
+func TestCall_Do_NilVariadicArg(t *testing.T) {
+	var gotMsg string
+	var gotErrs []error
+	c := prepareDoCall(
+		func(msg string, errs ...error) {
+			gotMsg = msg
+			gotErrs = errs
+		},
+		func(string, ...error) {},
+	)
+
+	c.actions[0]([]any{"msg", nil, nil})
+
+	if gotMsg != "msg" {
+		t.Errorf("got message %q, want %q", gotMsg, "msg")
+	}
+	if len(gotErrs) != 2 || gotErrs[0] != nil || gotErrs[1] != nil {
+		t.Errorf("got errors %v, want two nil errors", gotErrs)
+	}
+}
+
+func TestCall_DoAndReturn_NilVariadicArg(t *testing.T) {
+	var gotMsg string
+	var gotErrs []error
+	c := prepareDoAndReturnCall(
+		func(msg string, errs ...error) string {
+			gotMsg = msg
+			gotErrs = errs
+			return "ok"
+		},
+		func(string, ...error) string { return "" },
+	)
+
+	rets := c.actions[0]([]any{"msg", nil, nil})
+
+	if gotMsg != "msg" {
+		t.Errorf("got message %q, want %q", gotMsg, "msg")
+	}
+	if len(gotErrs) != 2 || gotErrs[0] != nil || gotErrs[1] != nil {
+		t.Errorf("got errors %v, want two nil errors", gotErrs)
+	}
+	if len(rets) != 1 || rets[0] != "ok" {
+		t.Errorf("got return values %v, want [ok]", rets)
+	}
+}
+
 func TestInOrder(t *testing.T) {
 	t.Run("process only *Call or its wrappers", func(t *testing.T) {
 		tr1 := &mockTestReporter{}
