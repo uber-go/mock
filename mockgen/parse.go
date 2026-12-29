@@ -17,6 +17,7 @@ package main
 // This file contains the model construction by parsing source files.
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -60,6 +61,10 @@ func sourceMode(source string) (*model.Package, error) {
 		importedInterfaces: newInterfaceCache(),
 		auxInterfaces:      newInterfaceCache(),
 		srcDir:             srcDir,
+	}
+
+	if strings.HasSuffix(source, "_test.go") {
+		p.testPackage = file.Name.Name
 	}
 
 	// positional interface names -> include set
@@ -181,6 +186,7 @@ type fileParser struct {
 	auxFiles           []*ast.File
 	auxInterfaces      *interfaceCache
 	srcDir             string
+	testPackage        string
 	excludeNamesSet    map[string]struct{}
 	includeNamesSet    map[string]struct{} // empty to include all
 }
@@ -281,29 +287,45 @@ func (p *fileParser) parseFile(importPath string, file *ast.File) (*model.Packag
 func (p *fileParser) parsePackage(path string) (*fileParser, error) {
 	newP := &fileParser{
 		fileSet:            token.NewFileSet(),
-		imports:            make(map[string]importedPackage),
 		importedInterfaces: newInterfaceCache(),
 		auxInterfaces:      newInterfaceCache(),
 		srcDir:             p.srcDir,
 	}
 
-	var pkgs map[string]*ast.Package
-	if imp, err := build.Import(path, newP.srcDir, build.FindOnly); err != nil {
+	// Let the Go command select files for the target platform, cgo and
+	// build tags, including tags supplied in GOFLAGS.
+	out, err := goList(p.srcDir, "-json=Dir,Name,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles", "--", path)
+	if err != nil {
 		return nil, err
-	} else if pkgs, err = parser.ParseDir(newP.fileSet, imp.Dir, nil, 0); err != nil {
-		return nil, err
+	}
+	var imp build.Package
+	if err := json.Unmarshal(out, &imp); err != nil {
+		return nil, fmt.Errorf("decode go list output for %s: %w", path, err)
+	}
+	files := append(imp.GoFiles, imp.CgoFiles...)
+	// A test source can embed interfaces from sibling test files.
+	if p.srcDir == imp.Dir && p.testPackage != "" {
+		if p.testPackage == imp.Name {
+			files = append(files, imp.TestGoFiles...)
+		} else {
+			files = imp.XTestGoFiles
+		}
 	}
 
-	for _, pkg := range pkgs {
-		file := ast.MergePackageFiles(pkg, ast.FilterFuncDuplicates|ast.FilterUnassociatedComments|ast.FilterImportDuplicates)
-		for ni := range iterInterfaces(file) {
-			newP.importedInterfaces.Set(path, ni.name.Name, ni)
+	pkg := &ast.Package{Name: imp.Name, Files: make(map[string]*ast.File)}
+	for _, name := range files {
+		filename := filepath.Join(imp.Dir, name)
+		file, err := parser.ParseFile(newP.fileSet, filename, nil, 0)
+		if err != nil {
+			return nil, err
 		}
-		imports, _ := importsOfFile(file)
-		for pkgName, pkgI := range imports {
-			newP.imports[pkgName] = pkgI
-		}
+		pkg.Files[filename] = file
 	}
+	file := ast.MergePackageFiles(pkg, ast.FilterFuncDuplicates|ast.FilterUnassociatedComments|ast.FilterImportDuplicates)
+	for ni := range iterInterfaces(file) {
+		newP.importedInterfaces.Set(path, ni.name.Name, ni)
+	}
+	newP.imports, _ = importsOfFile(file)
 	return newP, nil
 }
 

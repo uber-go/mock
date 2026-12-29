@@ -348,6 +348,7 @@ func Test_createPackageMap(t *testing.T) {
 		wantOK          bool
 	}{
 		{"golang package", "context", "context", true},
+		{"unavailable package", "not-a-standard-library-package", "", false},
 		{"third party", "golang.org/x/tools/present", "present", true},
 	}
 	var importPaths []string

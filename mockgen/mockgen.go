@@ -881,28 +881,43 @@ func (g *generator) Output() []byte {
 	return src
 }
 
+func goList(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("go", append([]string{"list"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if e, ok := err.(*exec.ExitError); ok {
+		return out, fmt.Errorf("go list: %w: %s", e, bytes.TrimSpace(e.Stderr))
+	}
+	return out, err
+}
+
 // createPackageMap returns a map of import path to package name
 // for specified importPaths.
 func createPackageMap(importPaths []string) map[string]string {
-	var pkg struct {
-		Name       string
-		ImportPath string
-	}
 	pkgMap := make(map[string]string)
-	b := bytes.NewBuffer(nil)
-	args := []string{"list", "-json=ImportPath,Name"}
-	args = append(args, importPaths...)
-	cmd := exec.Command("go", args...)
-	cmd.Stdout = b
-	cmd.Run()
-	dec := json.NewDecoder(b)
+	if len(importPaths) == 0 {
+		return pkgMap
+	}
+	// One unavailable import (e.g. a vendored dependency of net/http)
+	// must not prevent looking up the other packages.
+	args := []string{"-e", "-json=ImportPath,Name", "--"}
+	out, err := goList("", append(args, importPaths...)...)
+	if err != nil {
+		log.Printf("failed to look up package names: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {
-		err := dec.Decode(&pkg)
-		if err != nil {
-			log.Printf("failed to decode 'go list' output: %v", err)
-			continue
+		var pkg struct {
+			Name       string
+			ImportPath string
 		}
-		pkgMap[pkg.ImportPath] = pkg.Name
+		if err := dec.Decode(&pkg); err != nil {
+			log.Printf("failed to decode 'go list' output: %v", err)
+			break
+		}
+		if pkg.Name != "" {
+			pkgMap[pkg.ImportPath] = pkg.Name
+		}
 	}
 	return pkgMap
 }
