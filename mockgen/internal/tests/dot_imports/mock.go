@@ -11,8 +11,8 @@ package dot_imports
 
 import (
 	bytes "bytes"
-	. "context"
-	. "net/http"
+	context "context"
+	http "net/http"
 	reflect "reflect"
 
 	gomock "go.uber.org/mock/gomock"
@@ -43,10 +43,10 @@ func (m *MockWithDotImports) EXPECT() *MockWithDotImportsMockRecorder {
 }
 
 // Method1 mocks base method.
-func (m *MockWithDotImports) Method1() Request {
+func (m *MockWithDotImports) Method1() http.Request {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Method1")
-	ret0, _ := ret[0].(Request)
+	ret0, _ := ret[0].(http.Request)
 	return ret0
 }
 
@@ -71,10 +71,10 @@ func (mr *MockWithDotImportsMockRecorder) Method2() *gomock.Call {
 }
 
 // Method3 mocks base method.
-func (m *MockWithDotImports) Method3() Context {
+func (m *MockWithDotImports) Method3() context.Context {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Method3")
-	ret0, _ := ret[0].(Context)
+	ret0, _ := ret[0].(context.Context)
 	return ret0
 }
 

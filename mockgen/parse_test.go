@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -35,6 +36,95 @@ func TestFileParser_ParseFile(t *testing.T) {
 	expectedInterfaceName := "InputMaker"
 	if pkg.Interfaces[0].Name != expectedInterfaceName {
 		t.Fatalf("Expected interface name to be %v but got %v", expectedInterfaceName, pkg.Interfaces[0].Name)
+	}
+}
+
+func TestFileParser_DotImports(t *testing.T) {
+	const src = `package example
+import (
+	. "context"
+	. "fmt"
+)
+type Local struct{}
+type Selected interface { Call(Context) Local }
+type Generic[Context any] interface { Call(Context) }
+type Other interface { Write(Stringer) }
+`
+	fs := token.NewFileSet()
+	file, err := parser.ParseFile(fs, "input.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := fileParser{
+		fileSet:         fs,
+		imports:         make(map[string]importedPackage),
+		includeNamesSet: map[string]struct{}{"Selected": {}, "Generic": {}},
+	}
+	pkg, err := p.parseFile("example", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkg.DotImports) != 0 {
+		t.Errorf("unexpected dot imports: %v", pkg.DotImports)
+	}
+	if got := len(pkg.Interfaces); got != 2 {
+		t.Fatalf("got %d interfaces, want only Selected and Generic", got)
+	}
+	if got := pkg.Imports(); len(got) != 2 || !got["context"] || !got["example"] {
+		t.Errorf("got imports %v, want context and example", got)
+	}
+	aliases := map[string]string{"context": "ctx", "example": "src"}
+	method := pkg.Interfaces[0].Methods[0]
+	if got := method.In[0].Type.String(aliases, "mocks"); got != "ctx.Context" {
+		t.Errorf("got argument type %s, want ctx.Context", got)
+	}
+	if got := method.Out[0].Type.String(aliases, "mocks"); got != "src.Local" {
+		t.Errorf("got result type %s, want src.Local", got)
+	}
+	generic := pkg.Interfaces[1].Methods[0]
+	if got := generic.In[0].Type.String(aliases, "mocks"); got != "Context" {
+		t.Errorf("got type parameter %s, want Context", got)
+	}
+}
+
+func TestFileParser_EmbeddedDotImports(t *testing.T) {
+	fs := token.NewFileSet()
+	file, err := parser.ParseFile(fs, "input.go", `package example
+import . "io"
+type Source interface { Reader; Aux }
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aux, err := parser.ParseFile(fs, "aux.go", `package example
+import . "strings"
+type Aux interface { Accept(*Reader) }
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := fileParser{
+		fileSet:            fs,
+		imports:            make(map[string]importedPackage),
+		importedInterfaces: newInterfaceCache(),
+		auxInterfaces:      newInterfaceCache(),
+		auxFiles:           []*ast.File{aux},
+	}
+	p.addAuxInterfacesFromFile("example", aux)
+	pkg, err := p.parseFile("example", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := pkg.Interfaces[0].Methods
+	if len(methods) != 2 {
+		t.Fatalf("got %d methods, want Read and Accept", len(methods))
+	}
+	if got := methods[0].Name; got != "Read" {
+		t.Errorf("got method %s, want Read", got)
+	}
+	aliases := map[string]string{"strings": "strings"}
+	if got := methods[1].In[0].Type.String(aliases, "mocks"); got != "*strings.Reader" {
+		t.Errorf("got argument type %s, want *strings.Reader", got)
 	}
 }
 
