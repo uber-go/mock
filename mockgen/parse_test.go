@@ -3,6 +3,8 @@ package main
 import (
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -57,6 +59,73 @@ func TestFileParser_ParsePackage(t *testing.T) {
 	}
 
 	checkGreeterImports(t, newP.imports)
+}
+
+func TestParsePackageBuildConstraints(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-tags=enabled")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("CGO_ENABLED", "1")
+
+	const path = "example.com/service"
+	for name, src := range map[string]string{
+		"go.mod":           "module " + path + "\n",
+		"cgo.go":           "package service; import \"C\"; type Cgo interface{}",
+		"base_linux.go":    "package service; type Linux interface{}",
+		"base_windows.go":  "package service; type Windows interface{}",
+		"enabled.go":       "//go:build enabled\n\npackage service; type Enabled interface{}",
+		"disabled.go":      "//go:build !enabled\n\npackage service; type Disabled interface{}",
+		"service_test.go":  "package service; type InternalTest interface{}",
+		"external_test.go": "package service_test; type ExternalTest interface{}",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p := fileParser{srcDir: dir}
+	parsed, err := p.parsePackage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"Linux": true, "Windows": false, "Enabled": true, "Disabled": false, "Cgo": true,
+		"InternalTest": false, "ExternalTest": false,
+	} {
+		if got := parsed.importedInterfaces.Get(path, name) != nil; got != want {
+			t.Errorf("found interface %s = %t, want %t", name, got, want)
+		}
+	}
+}
+
+func TestSourceModeSiblingTestFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GOWORK", "off")
+	for name, src := range map[string]string{
+		"go.mod":                   "module example.com/service\n",
+		"service.go":               "package service",
+		"base_test.go":             "package service; type Base interface{ Internal() }",
+		"base_external_test.go":    "package service_test; type Base interface{ External() }",
+		"service_test.go":          "package service; type Service interface{ Base }",
+		"service_external_test.go": "package service_test; type Service interface{ Base }",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, want := range map[string]string{"service_test.go": "Internal", "service_external_test.go": "External"} {
+		pkg, err := sourceMode(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pkg.Interfaces[0].Methods[0].Name; got != want {
+			t.Errorf("%s embedded method = %s, want %s", name, got, want)
+		}
+	}
 }
 
 func TestImportsOfFile(t *testing.T) {
