@@ -26,6 +26,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"iter"
 	"log"
 	"os"
 	"path"
@@ -176,7 +177,8 @@ func (i *interfaceCache) GetASTIface(pkg, name string) *ast.InterfaceType {
 
 type fileParser struct {
 	fileSet            *token.FileSet
-	imports            map[string]importedPackage // package name => imported package
+	imports            map[string]importedPackage        // package name => imported package
+	dotImports         map[*token.File]map[string]string // file => exported type name => import path
 	importedInterfaces *interfaceCache
 	auxFiles           []*ast.File
 	auxInterfaces      *interfaceCache
@@ -220,24 +222,65 @@ func (p *fileParser) addAuxInterfacesFromFile(pkg string, file *ast.File) {
 	}
 }
 
-// parseFile loads all file imports and auxiliary files import into the
-// fileParser, parses all file interfaces and returns package model.
-func (p *fileParser) parseFile(importPath string, file *ast.File) (*model.Package, error) {
+func (p *fileParser) addImports(file *ast.File) error {
 	allImports, dotImports := importsOfFile(file)
-	// Don't stomp imports provided by -imports. Those should take precedence.
+	// Imports provided by -imports take precedence, followed by the source file.
 	for pkg, pkgI := range allImports {
 		if _, ok := p.imports[pkg]; !ok {
 			p.imports[pkg] = pkgI
 		}
 	}
-	// Add imports from auxiliary files, which might be needed for embedded interfaces.
-	// Don't stomp any other imports.
-	for _, f := range p.auxFiles {
-		auxImports, _ := importsOfFile(f)
-		for pkg, pkgI := range auxImports {
-			if _, ok := p.imports[pkg]; !ok {
-				p.imports[pkg] = pkgI
+	if len(dotImports) == 0 {
+		return nil
+	}
+
+	// Resolve exported type names without requiring the source package to
+	// build. Only types used by selected interfaces will be imported.
+	names := make(map[string]string)
+	fs := token.NewFileSet()
+	for _, path := range dotImports {
+		pkg, err := build.Import(path, p.srcDir, 0)
+		if err != nil {
+			return fmt.Errorf("loading dot import %q: %w", path, err)
+		}
+		for _, name := range append(pkg.GoFiles, pkg.CgoFiles...) {
+			src, err := parser.ParseFile(fs, filepath.Join(pkg.Dir, name), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
 			}
+			for spec := range typeSpecs(src) {
+				if spec.Name.IsExported() {
+					names[spec.Name.Name] = path
+				}
+			}
+		}
+	}
+	if p.dotImports == nil {
+		p.dotImports = make(map[*token.File]map[string]string)
+	}
+	p.dotImports[p.fileSet.File(file.Pos())] = names
+	return nil
+}
+
+// Dot imports introduce names only in the file containing the import.
+func (p *fileParser) typePackage(pkg string, id *ast.Ident) string {
+	if len(p.dotImports) > 0 {
+		if path := p.dotImports[p.fileSet.File(id.Pos())][id.Name]; path != "" {
+			return path
+		}
+	}
+	return pkg
+}
+
+// parseFile loads imports from the source and auxiliary files, then parses
+// the selected interfaces and returns the package model.
+func (p *fileParser) parseFile(importPath string, file *ast.File) (*model.Package, error) {
+	if err := p.addImports(file); err != nil {
+		return nil, err
+	}
+	for _, f := range p.auxFiles {
+		if err := p.addImports(f); err != nil {
+			return nil, err
 		}
 	}
 
@@ -264,15 +307,12 @@ func (p *fileParser) parseFile(importPath string, file *ast.File) (*model.Packag
 			return nil, err
 		}
 		is = append(is, i)
-
-		delete(p.includeNamesSet, name)
 	}
 
 	return &model.Package{
 		Name:       file.Name.String(),
 		PkgPath:    importPath,
 		Interfaces: is,
-		DotImports: dotImports,
 	}, nil
 }
 
@@ -416,20 +456,21 @@ func (p *fileParser) parseMethod(field *ast.Field, it *namedInterface, iface *mo
 				if v.String() == model.ErrorInterface.Name {
 					embeddedIface = &model.ErrorInterface
 				} else {
-					ip, err := p.parsePackage(pkg)
+					path := p.typePackage(pkg, v)
+					ip, err := p.parsePackage(path)
 					if err != nil {
-						return nil, p.errorf(v.Pos(), "could not parse package %s: %v", pkg, err)
+						return nil, p.errorf(v.Pos(), "could not parse package %s: %v", path, err)
 					}
 
-					if embeddedIfaceType = ip.importedInterfaces.Get(pkg, v.String()); embeddedIfaceType == nil {
-						return nil, p.errorf(v.Pos(), "unknown embedded interface %s.%s", pkg, v.String())
+					if embeddedIfaceType = ip.importedInterfaces.Get(path, v.String()); embeddedIfaceType == nil {
+						return nil, p.errorf(v.Pos(), "unknown embedded interface %s.%s", path, v.String())
 					}
 
 					embeddedIfaceType.instTypes, err = p.constructInstParams(pkg, it.typeParams, it.instTypes, it.embeddedInstTypeParams, tps)
 					if err != nil {
 						return nil, err
 					}
-					embeddedIface, err = ip.parseInterface(v.String(), pkg, embeddedIfaceType)
+					embeddedIface, err = ip.parseInterface(v.String(), path, embeddedIfaceType)
 					if err != nil {
 						return nil, err
 					}
@@ -602,8 +643,7 @@ func (p *fileParser) parseType(pkg string, typ ast.Expr, tps map[string]model.Ty
 			if ok {
 				pkg = maybeImportedPkg.Path()
 			}
-			// assume type in this package
-			return &model.NamedType{Package: pkg, Type: v.Name}, nil
+			return &model.NamedType{Package: p.typePackage(pkg, v), Type: v.Name}, nil
 		}
 		if ok && it != nil {
 			return it, nil
@@ -768,31 +808,36 @@ type namedInterface struct {
 	instTypes              []model.Type
 }
 
-// Create an iterator over all interfaces in file.
-func iterInterfaces(file *ast.File) <-chan *namedInterface {
-	ch := make(chan *namedInterface)
-	go func() {
+// typeSpecs yields the top-level type declarations in file.
+func typeSpecs(file *ast.File) iter.Seq[*ast.TypeSpec] {
+	return func(yield func(*ast.TypeSpec) bool) {
 		for _, decl := range file.Decls {
 			gd, ok := decl.(*ast.GenDecl)
 			if !ok || gd.Tok != token.TYPE {
 				continue
 			}
 			for _, spec := range gd.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
+				if !yield(spec.(*ast.TypeSpec)) {
+					return
 				}
-				it, ok := ts.Type.(*ast.InterfaceType)
-				if !ok {
-					continue
-				}
-
-				ch <- &namedInterface{name: ts.Name, it: it, typeParams: getTypeSpecTypeParams(ts)}
 			}
 		}
-		close(ch)
-	}()
-	return ch
+	}
+}
+
+// Create an iterator over all interfaces in file.
+func iterInterfaces(file *ast.File) iter.Seq[*namedInterface] {
+	return func(yield func(*namedInterface) bool) {
+		for ts := range typeSpecs(file) {
+			it, ok := ts.Type.(*ast.InterfaceType)
+			if !ok {
+				continue
+			}
+			if !yield(&namedInterface{name: ts.Name, it: it, typeParams: getTypeSpecTypeParams(ts)}) {
+				return
+			}
+		}
+	}
 }
 
 // isVariadic returns whether the function is variadic.
