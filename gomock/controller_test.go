@@ -15,6 +15,7 @@
 package gomock_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -927,4 +928,23 @@ func TestCallAfterLoopPanic(t *testing.T) {
 		firstCall.After(thirdCall)
 	})
 	ctrl = gomock.NewController(reporter)
+}
+
+func TestNilTestReporter(t *testing.T) {
+	ctrl := gomock.NewController(nil)
+	NewMockFoo(ctrl).EXPECT().Bar("missing")
+	if ctrl.Satisfied() {
+		t.Fatal("expected controller not to be satisfied before Finish")
+	}
+	ctrl.Finish()
+	if ctrl.Satisfied() {
+		t.Fatal("expected controller not to be satisfied after Finish")
+	}
+
+	ctxCtrl, ctx := gomock.WithContext(context.Background(), nil)
+	NewMockFoo(ctxCtrl).EXPECT().Bar("missing")
+	ctxCtrl.Finish()
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("ctx.Err() = %v, want context.Canceled", ctx.Err())
+	}
 }

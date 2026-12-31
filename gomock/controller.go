@@ -69,8 +69,8 @@ type Controller struct {
 	// T should only be called within a generated mock. It is not intended to
 	// be used in user code and may be changed in future versions. T is the
 	// TestReporter passed in when creating the Controller via NewController.
-	// If the TestReporter does not implement a TestHelper it will be wrapped
-	// with a nopTestHelper.
+	// If the TestReporter is nil or does not implement a TestHelper, it will
+	// be wrapped with a nopTestHelper.
 	T             TestHelper
 	mu            sync.Mutex
 	expectedCalls *callSet
@@ -81,6 +81,7 @@ type Controller struct {
 //
 // Passing [*testing.T] registers cleanup function to automatically call [Controller.Finish]
 // when the test and all its subtests complete.
+// A nil TestReporter disables failure reporting. Use [Controller.Satisfied] to check expectations.
 func NewController(t TestReporter, opts ...ControllerOption) *Controller {
 	h, ok := t.(TestHelper)
 	if !ok {
@@ -155,11 +156,15 @@ type nopTestHelper struct {
 }
 
 func (h *nopTestHelper) Errorf(format string, args ...any) {
-	h.t.Errorf(format, args...)
+	if h.t != nil {
+		h.t.Errorf(format, args...)
+	}
 }
 
 func (h *nopTestHelper) Fatalf(format string, args ...any) {
-	h.t.Fatalf(format, args...)
+	if h.t != nil {
+		h.t.Fatalf(format, args...)
+	}
 }
 
 func (h nopTestHelper) Helper() {}
